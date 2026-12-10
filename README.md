@@ -1,387 +1,440 @@
-# A-IDAPS-FL — Adaptive AI-Driven Intrusion Detection & Protection System
+# A-IDAPS-FL: Adaptive AI-Driven Intrusion Detection and Protection System with Federated Learning
 
-*B.Tech Major Project | Group G-52 | Dept. of CSE (ML & Cyber Security) | MMMUT Gorakhpur*
+B.Tech Major Project, Group G-52, Department of Computer Science and Engineering (Machine Learning and Cyber Security), Madan Mohan Malaviya University of Technology (MMMUT), Gorakhpur.
 
-A real-time hybrid ML + Deep Learning intrusion detection system whose models are trained
-**federatedly** across simulated network nodes with [Flower](https://flower.ai), served through a
-live Streamlit dashboard with per-prediction explainability.
+A-IDAPS-FL watches network traffic, detects attacks with a hybrid AI model, explains each decision in plain language, and can block the attacking address in the firewall. The AI model is trained with **federated learning**: several sites train together without any site sharing its raw traffic.
 
-| Phase | Status | What it delivers |
-|---|---|---|
-| Phase 1 (Jan–Apr 2026) | done | Autoencoder + XGBoost trained centrally on the CIC-IDS2017 DDoS day, Scapy sniffer, Streamlit dashboard, attack simulator |
-| Phase 2 (Sep 2026) | done | Federated training over 4 non-IID nodes with TLS, multi-attack data (all 8 CIC-IDS2017 days), calibrated hybrid rule, differential privacy option, centralized-vs-federated evaluation, honest dashboard metrics |
-| Final (Nov 2026) | done | Full retrain, family-aware + Platt calibration, live validation with Npcap (7 live-path fixes, behavioural scan detector, local baseline), firewall test, cross-dataset test on CSE-CIC-IDS2018, local adaptation node, simplified dashboard, 30 passing tests, final report (`report/`) |
-
----
-
-## Latest update (Nov 2026)
-
-* **Full retrain from scratch.** Data preparation, federated training over TLS (Autoencoder 15
-  rounds, XGBoost 40 rounds), evaluation and export were rerun on all 8 CIC-IDS2017 days. The data
-  gives the same row counts per family and per node as published, and the Phase 1 model reproduces
-  its published numbers exactly (88.92% accuracy, 51.75% recall). The federated hybrid now reaches
-  **99.28% accuracy, 99.94% recall, 0.88% FPR** (previous run: 99.23% / 99.95% / 0.95%).
-* **Family-aware calibration** (`core/decision.best_ml_threshold`). The old best-F1 cutoff rule ignores
-  rare attack families. In the retrain it would have cut Bot recall to 67% and WebAttack to 62% to
-  gain 0.0003 XGBoost F1. The cutoff is now the best F1 among cutoffs within 1 point of the best
-  average per-family recall. Both the federated and the centralized model use this rule.
-* **Corrected finding.** Phase 2 reported that federated training beat centralized training on Bot
-  and WebAttack (97.5% vs 66.8%, 99.5% vs 60.0%). That gap came from the calibration flaw. With the
-  same rule applied to both, the two are essentially tied (centralized 99.31% / 100% / 0.86%).
-* **Simulator profiles are real flows.** Each profile is now the family *medoid*: the real captured
-  flow nearest the family median, with its exact values taken from the original CSV row. The
-  per-feature median, which the dashboard used before, is not a real flow, and for Bot it landed in
-  benign territory, so the Bot button showed NORMAL. All 7 profiles now get their true verdict.
-* **Smaller fixes.** The LSTM experiment's hybrid baseline now uses exact features (see below). The
-  dashboard and `model_info.json` reported 16 Autoencoder rounds because the log includes a round-0
-  baseline evaluation; they now report 15. The dashboard labels the XGBoost per-round recall as
-  measured at the raw 0.5 cutoff, before server calibration.
-* **Calibrated scores (Platt scaling).** Federated bagging leaves raw XGBoost probabilities far too
-  low: a clear port scan got P = 0.26 and scored 0.56, the Bot demo flow 0.538, and only 0.5% of
-  PortScan flows ever reached the prevention engine's 0.75 line. A Platt fit on the calibration half
-  turns the score into a real probability (expected calibration error 0.101 → 0.0007 on the report
-  half). It is monotone, so **every decision is identical** and all accuracy numbers are unchanged;
-  median scores are now PortScan 0.97, Bot 0.99, WebAttack 0.97, and ≥ 97% of every attack family's
-  flows reach 0.75 (benign flows at ≥ 0.75: 0.37% → 0.62%).
-* **Exact replay data.** `prepare_data` now also writes `test_raw.npz` (exact CSV values of the
-  hold-out). The replay test and the simulator prototypes use it instead of inverting the float32
-  scaled data, which shifted Fwd Header Length by up to ~900 bytes.
-* **Live capture validated** (Npcap 1.90, `network/live_check.py`); see *Live validation* below.
-* **Cross-dataset test** on CSE-CIC-IDS2018 (16.2 M flows): the 2017-trained model detects only
-  4.2% of 2018 attacks (population-weighted) — a documented negative result; see below.
-* **Local adaptation node** (`network/capture_local.py`, `federated/local_adapt.py`). The remaining live
-  false alarms of the classifier came from modern services the 2017 lab never had (mostly the AI
-  development assistant's own streaming connection, also DNS and Windows Delivery Optimization). The
-  laptop joined as one more bagging node: 351 snapshots of its own normal traffic (never shared) plus
-  134,423 public CIC-IDS2017 training flows, 30 new trees on top of the global booster, then server
-  recalibration. On a separate later capture (4,403 snapshots) normal traffic called an attack fell
-  from 0.61% to 0.00%; on the report half accuracy 99.28% -> 99.26%, recall
-  99.94% -> 99.92%, FPR 0.88% -> 0.90%. The dashboard uses this adapted model (previous one
-  kept in `hybrid_model_pre_local/`). Results in `federated/logs/local_adaptation.json`.
-* **Simplified dashboard** with three alert levels: attack (classifier or scan rule; named, counted,
-  may be blocked), unusual (autoencoder only; shown, never blocked) and normal (`core/state.alert_kind`).
-* **Tests:** 30 (was 16), all passing, including the replay of 20,000 real flows.
+| Result (CIC-IDS2017, 283,074 unseen test flows) | Value |
+|---|---|
+| Accuracy | 99.28% |
+| Attacks detected (recall) | 99.94% |
+| Normal traffic wrongly flagged (false positive rate) | 0.88% |
+| Raw traffic records sent to the server during training | 0 |
 
 ---
 
-## Results (CIC-IDS2017, report split of the server hold-out: 283,074 flows, 55,741 attacks)
+## Contents
 
-| Model | Accuracy | Precision | Recall | F1 | FPR | Raw rows sent to server |
-|---|---|---|---|---|---|---|
-| Phase 1 hybrid (DDoS day only) | 88.92% | 86.62% | 51.75% | 64.79% | 1.96% | 225,745 |
-| Phase 2 centralized hybrid | 99.31% | 96.61% | 100.00% | 98.27% | 0.86% | 2,264,594 |
-| **Phase 2 federated hybrid** | **99.28%** | 96.53% | **99.94%** | 98.20% | 0.88% | **0** |
-
-Recall per attack family (federated hybrid): DDoS 99.94%, DoS 99.94%, PortScan 100%, BruteForce 100%,
-Bot 97.0%, WebAttack 98.6%. The Phase 1 model detected 5% of port scans and 0.1% of brute-force flows
-on the same data.
-
-Communication cost of federated training (4 nodes, TLS): Autoencoder 14 MB total over 15 rounds
-(117 KB per node per round); XGBoost 256 MB over 40 rounds (the global booster grows to 3.1 MB).
-All numbers are produced by `python -m federated.evaluate` and stored in `federated/logs/comparison.json`
-(retrain of Nov 2026 with the family-aware calibration described under *Federated nodes* below).
+1. [What the system does](#1-what-the-system-does)
+2. [How it works](#2-how-it-works)
+3. [Repository structure](#3-repository-structure)
+4. [Quick start: run the dashboard](#4-quick-start-run-the-dashboard)
+5. [Using the dashboard](#5-using-the-dashboard)
+6. [Other ways to run it](#6-other-ways-to-run-it)
+7. [Reproducing the research results](#7-reproducing-the-research-results)
+8. [Results](#8-results)
+9. [Configuration](#9-configuration)
+10. [Limitations](#10-limitations)
+11. [Troubleshooting](#11-troubleshooting)
+12. [Dataset, references and license](#12-dataset-references-and-license)
 
 ---
 
-## How detection works
+## 1. What the system does
 
-```
-flow features (30, CIC-IDS2017 units)
-        │
-        ├── Autoencoder (trained on BENIGN only)  → mse → dl_score  (0.5 at 10 × benign-90th-percentile)
-        └── XGBoost     (BENIGN vs ATTACK)        → P(attack), Platt-calibrated → ml_score (0.5 at the cutoff)
-                                                 final = max(dl_score, ml_score);  ATTACK if final > 0.5
-
-live only:  behavioural port-scan detector (one source, ≥ 20 distinct ports of one host in 10 s)
-```
-
-A flow is an attack when **either** the supervised model recognises a known signature **or** the
-reconstruction error is far above anything benign traffic produces. The two detectors are
-complementary rather than averaged, so a zero-day can still trip the autoencoder while a confident
-classifier is never diluted. The rule lives in `core/decision.py`; thresholds are published by the
-federated server in `hybrid_model/threshold.json`.
+| Capability | Description |
+|---|---|
+| Detect | Every network connection is turned into 30 traffic features and scored by two AI models. A connection is called an attack if either model is confident. |
+| Explain | Each alert shows the main reasons in plain words, computed with SHAP (for the classifier) and the per-feature reconstruction error (for the anomaly detector). |
+| Protect | If the same outside address causes 3 strong alerts within 60 seconds, it can be blocked in Windows Firewall or iptables. Practice mode (records only) is the default; every block can be undone. |
+| Learn privately | The model is trained across 4 simulated organisations with the Flower framework over TLS. Only model weights travel; raw traffic never leaves a site. |
+| Adapt locally | A computer can join as an extra site and teach the model what its own normal traffic looks like, again without sharing that traffic. |
 
 ---
 
-## Project structure
+## 2. How it works
 
-```
-app.py                      Streamlit dashboard (entry point)
-main.py                     headless live IDS (prints verdicts)
-core/
-  prevention.py             autonomous IP blocking (dry-run default, audit, undo)
-  persistence.py            SQLite event store
-  decision.py               hybrid decision rule, family-aware cutoff, Platt scaling (pure functions)
-  predictor.py              loads models once; predict_features / predict_batch / explain_features
-  simulator.py              attack simulator seeded from one real flow per family (medoid)
-  state.py                  session stats, ground-truth confusion matrix, live attack-type heuristic
-  scan_detector.py          behavioural port-scan detector for live traffic
-network/
-  features.py               live flow → 30 CIC-IDS2017 features (capture timestamps, 120 s active timeout)
-  sniffer.py                Scapy capture thread (unicast scope, per-flow inference throttle)
-  live_check.py             live validation: benign traffic / port scan of this machine
-  baseline.py               learning mode: live autoencoder threshold for this network
-  capture_local.py          record this computer's normal traffic for the local adaptation node
-federated/                  Phase 2
-  config.py                 nodes, label map, hyper-parameters, decision constants
-  prepare_data.py           8 CSVs → 4 non-IID node partitions + calibration/report hold-out
-  client.py                 a node: Autoencoder (FedAvg) or XGBoost (bagging)
-  server.py                 aggregation server, per-round evaluation, model export, optional DP
-  run_federated.py          launches server + 4 nodes on this machine
-  calibrate.py              server-side thresholds on the calibration split
-  evaluate.py               Phase 1 vs centralized vs federated comparison
-  export_global_model.py    installs the global model into hybrid_model/
-  gen_certs.py              self-signed CA + server certificate for TLS
-  make_prototypes.py        per-family medoid flows for the simulator
-  dp_analysis.py            (epsilon, delta) budget of the DP runs
-  comm_analysis.py          traffic and convergence figures
-  lstm_experiment.py        temporal-model experiment
-  cross_dataset.py          deployed model on CSE-CIC-IDS2018 (no refit)
-  local_adapt.py            local adaptation node (own normal traffic + public flows)
-hybrid_model/               model the dashboard uses (federated export; Phase 1 backup kept aside)
-tests/                      pytest: decision rule, extractor units, dataset replay, prevention, DP, LIME
-report/                     final project report (.docx / .pdf), its text, figures and build scripts
-```
+![System architecture](assets/architecture.png)
 
----
+### 2.1 Federated training
 
-## Setup
+The CIC-IDS2017 dataset is split across four nodes so that each node sees different attack types, as real organisations would (non-IID data):
 
-```bash
-pip install -r requirements.txt
-# Windows: install Npcap (https://npcap.com) for live capture. Leave "restrict to administrators"
-# unchecked and no admin rights are needed (tested with Npcap 1.90).
-```
-
-Tested with Python 3.12. On Windows, if the repo sits in a long path, TensorFlow fails to install
-inside a project-local venv because of the 260-character path limit. Create the venv in a short
-path (e.g. `C:\Users\<you>\aidaps-venv`) or enable Windows long paths.
-
-Place the eight CIC-IDS2017 `MachineLearningCVE` CSVs in a `MachineLearningCVE/` folder next to
-the repo (or set `CICIDS2017_DIR`). The UNB download now goes through a registration form; the same
-eight files are also mirrored on Hugging Face. `prepare_data` should report 2,830,743 flows.
-
-To include the Phase 1 row in `federated.evaluate`, restore the Phase 1 artifacts once:
-`git show 7939f0d:hybrid_model/<file>` for `autoencoder.keras`, `xgb_model.pkl`, `scaler.pkl`,
-`selected_columns.pkl` and `threshold.json` into `hybrid_model_phase1_backup/`.
-
-## Phase 2 workflow
-
-```bash
-python -m federated.prepare_data            # 2.83M flows → node_0..3.npz + test.npz + test_raw.npz  (~1 min)
-python -m federated.gen_certs               # TLS certificates (once)
-python -m federated.run_federated --tls     # Autoencoder (FedAvg, 15 rounds) then XGBoost (bagging, 40 rounds)
-python -m federated.evaluate                # centralized baseline + comparison table
-python -m federated.make_prototypes         # simulator profiles (family medoids)
-python -m federated.export_global_model     # dashboard now uses the federated model
-python -m federated.comm_analysis           # traffic and convergence summary
-python -m pytest tests -q                   # 30 tests incl. dataset replay regression
-streamlit run app.py
-```
-
-Options: `--dp --noise 0.3 --clip 1.0` adds server-side differential privacy (fixed clipping +
-Gaussian noise) to the Autoencoder aggregation; `--out-dir` keeps a variant apart from the main
-model; `--only ae|xgb` and `--rounds N` run a subset. Each node is a separate process that only
-ever sends model parameters (or new trees) to `127.0.0.1:8085`.
-
-### Differential privacy: measured, and not meaningful with 4 nodes
-
-`--dp` wraps FedAvg in Flower's server-side fixed clipping + Gaussian noise (client-level DP).
-Privacy budget from `python -m federated.dp_analysis` (Renyi accounting, delta = 1e-5):
-
-| Setting | epsilon | Benign MSE | Usable? |
-|---|---|---|---|
-| no DP | inf | 2.8e-05 | reference |
-| noise 0.3, clip 1.0, 15 rounds | 145 | 1.5e-01 | no, model never trains |
-| noise 0.05, clip 20, 15 rounds | 3,372 | 1.9e-01 | no |
-| noise 0.01, clip 1.0, 40 rounds | 203,151 | 3.3e-05 | accuracy yes, privacy no |
-
-With four clients the noise std per weight is noise x clip / 4: strong enough for a meaningful
-epsilon it destroys the model; weak enough to train it offers no privacy. DP-FedAvg needs hundreds of
-clients. Privacy in this deployment rests on the architecture (raw traffic never leaves a node) and TLS.
-
-### Communication and convergence (`python -m federated.comm_analysis`)
-
-Autoencoder: 117 KB per node per round, 14 MB total, recall still improving until round 14. XGBoost: 256 MB
-total because the growing 3.1 MB booster is redistributed each round (delta-only transfer would cut
-this ~20x). Centralized training would instead upload 274 MB of raw flows.
-
-### Temporal model experiment (`python -m federated.lstm_experiment`)
-
-An LSTM over 10-flow chronological windows reaches 88.5% accuracy / 63.2% recall / 4.95% FPR
-(window level) against 96.5% / 99.9% / 4.37% for the flow-level hybrid under the same chronological
-split. Per family the LSTM matches the hybrid on DDoS (99.4%) and PortScan (97.0%) but fails on DoS
-(0.9%), BruteForce (3.6%) and Bot (25.6%), whose test windows contain attack variants not seen in
-the training part of the day. Negative result, kept as a documented experiment
-(`federated/logs/lstm_experiment.json`); not used in production. (The hybrid baseline is now computed
-on the exact CSV features; the Sep 2026 version inverted float32-scaled values, which shifts Fwd
-Header Length by up to ~900 bytes and understated the hybrid.)
-
-### Protection, explainability, persistence
-
-* `core/prevention.py`: auto-block a public source after 3 alerts scoring >= 0.75 within 60 s via
-  Windows Firewall / iptables. Dry-run by default, allowlist, audit log, undo from the dashboard.
-  **Verified on the real Windows Firewall** (`tests/manual_firewall_check.py`, result in
-  `federated/logs/firewall_check.json`): as Administrator the 3rd alert created an inbound block rule
-  for the source (confirmed with `netsh ... show rule`), a private LAN address with the same alerts
-  was refused, and undo removed the rule. Without Administrator the engine records the netsh
-  "requires elevation" error and marks the block inactive instead of claiming protection.
-* `core/predictor.explain_lime`: LIME-style local surrogate of the final hybrid score (no extra dependency),
-  next to TreeSHAP and the autoencoder error share.
-* `core/persistence.py`: SQLite event store for verdicts, alerts and prevention actions (`logs/ids_events.sqlite`).
-* `federated/prepare_data.py` also accepts CSE-CIC-IDS2018 CSVs; the column and label mapping is exercised by `federated/cross_dataset.py`.
-
-### Federated nodes (non-IID by design)
-
-| Node | Sees | Rows | Attacks |
+| Node | Attack types it sees | Flows | Attack flows |
 |---|---|---|---|
 | 0 | DDoS, DoS | 668,245 | 304,550 |
 | 1 | PortScan, Bot | 492,412 | 128,717 |
 | 2 | BruteForce, WebAttack | 376,508 | 12,812 |
-| 3 | almost only benign | 727,429 | 38 |
+| 3 | almost only normal traffic | 727,429 | 38 |
 
-Bagged XGBoost under this skew ranks flows almost perfectly (AUC 0.9998) but its raw probabilities
-sit low, so the server calibrates the operating point on its own labelled calibration split (even
-rows of the hold-out) and reports on the other half. Nothing tuned on one half is measured on it.
+1. Each node trains locally on its own data.
+2. The **Autoencoder** is combined with Federated Averaging (FedAvg), 15 rounds.
+3. The **XGBoost** classifier is combined by tree bagging (each node adds new trees to a shared model), 40 rounds.
+4. The server calibrates the decision thresholds on its own labelled calibration data and applies Platt scaling so that the scores are real probabilities.
+5. The final global model is exported to `hybrid_model/`, which the dashboard loads.
 
-The cutoff is the best-F1 one **among cutoffs within 1 point of the best achievable macro recall**
-(mean detection rate over attack families), under a 1% FPR budget. Plain best-F1 is blind to Bot and
-WebAttack (~0.4% of attacks): in the Nov 2026 retrain it picked a cutoff that cost Bot 26 and WebAttack
-38 recall points (calibration half) for +0.0003 XGBoost F1. The same flaw is why the earlier centralized
-baseline showed 67% / 60% on those families: rerun with the old rule it gives 66.8% / 60.0% again,
-with the new rule 99.5% / 100%. Both baselines now use the family-aware rule (`core/decision.best_ml_threshold`).
+### 2.2 Detection
 
-The dashboard's attack simulator starts each profile from the family **medoid** (a real flow nearest
-the family median), not the per-feature median, which is not a real flow and put the Bot profile in
-benign territory.
+```
+network packets
+      |
+      v
+flow features (30 CIC-IDS2017 features per connection)
+      |
+      +--> Autoencoder (trained on normal traffic only)  --> reconstruction error --> anomaly score
+      +--> XGBoost (normal vs attack)                    --> calibrated probability --> attack score
+                                                                   |
+                                  final score = max(anomaly score, attack score)
+                                  ATTACK if final score > 0.5
 
-## Live validation (Nov 2026, Npcap 1.90, Windows 11, office Wi-Fi)
-
-`python -m network.live_check --scenario benign|portscan` runs the real capture pipeline
-(Npcap → Scapy → `network/features.py` → model) and stores its summary in `logs/`; the runs quoted
-here are kept in `federated/logs/live_check_*.json`. The first live runs exposed seven defects in the
-Phase 2 live path, all fixed and unit-tested:
-
-| # | Defect | Effect | Fix |
-|---|---|---|---|
-| 1 | Processing time used as packet time | a burst-processed handshake looked like 2,000,000 pkt/s | Npcap capture timestamp (`packet.time`) |
-| 2 | Model run on every packet (~17 ms each) | a download (~3,000 pkt/s) starved every other flow | per-flow throttle: first 10 packets, then 1/s; statistics still updated per packet |
-| 3 | No active timeout; packet lists capped at 4,096 | long flows saturated; rates wrong | CICFlowMeter 120 s active timeout; exact O(1) running statistics (sample std) |
-| 4 | Flows open at capture start oriented by their first packet | a running download looked like a flood towards the client's port | non-SYN first packets (incl. SYN-ACK) oriented by port |
-| 5 | Classification only after 2 *forward* packets | **port scans invisible** (a probe is SYN → RST, 1 forward packet) | classify at 2 packets in either direction |
-| 6 | Alert source taken from the triggering packet | a probe is classified on the victim's RST, so the alert named the victim | flow's client → server orientation |
-| 7 | LAN multicast / broadcast judged by the model | mDNS, SSDP, subnet broadcasts were most false positives | unicast scope (CIC-IDS2017 attacks are all unicast); `IDS_INCLUDE_MULTICAST=1` to override |
-
-**Port scan of this machine** (100 ports on loopback): the per-flow model classified 98 probes and
-flagged **0**. The cause is a dataset artifact, not a pipeline bug: 99.9% of CIC-IDS2017 PortScan flows
-carry the attacker's TCP window (29200 = Linux/Kali default, or 1024 = nmap SYN scan) and a 6-byte
-Ethernet padding on the RST. A Windows connect() probe over loopback scores 0.009; setting only those
-two fields to the testbed values makes the identical probe score 0.94. A single probe holds no
-evidence of scanning; the evidence is how many ports one source touches. The live path therefore
-adds a **behavioural detector** (`core/scan_detector.py`, the idea of Snort's sfPortscan): one source,
-≥ 20 distinct ports of one host within 10 s. It raised alerts at 20 and 40 ports and names the
-scanner as the source; it feeds the same prevention engine.
-
-**Benign traffic**: every remaining false positive came from the autoencoder (XGBoost gave
-P(attack) ≈ 0), mostly on long-lived TLS keep-alive connections — domain shift from the 2017 lab.
-`python -m network.baseline --minutes 5` learns a **live-only** autoencoder threshold on this
-network (same definition as the server: 90th percentile of benign reconstruction error; it can only
-raise the validated threshold). Here the local 90th percentile was 6.7× the dataset's.
-
-| Live benign run | Packets classified | Flagged | Flows flagged |
-|---|---|---|---|
-| First run (Phase 2 code, during a 7 GB download) | 1,875 | 1,400 (74.7%) | 2 of 4 seen |
-| Defects 1–7 fixed, no baseline | 1,301 | 154 (11.8%) | 20 of 37 |
-| + local baseline (90 s capture directly afterwards) | 1,284 | **11 (0.9%)** | 2 of 36 |
-
-Per-packet latency (feature extraction + both models) median 13–17 ms. The remaining flagged flows
-were this host's own outbound HTTPS; the prevention engine never blocks a private source, so they
-cannot trigger a block. Not tested live: attacks other than port scans (no isolated lab network), and
-federated training across physically separate machines (the nodes run as separate processes on one
-host over TLS).
-
----
-
-## Cross-dataset generalisation: CSE-CIC-IDS2018 (negative result)
-
-`python -m federated.cross_dataset` runs the **deployed model unchanged** (trained and calibrated on
-CIC-IDS2017 only) on CSE-CIC-IDS2018 — a different, AWS-hosted network recorded a year later with
-CICFlowMeter-V3. All 10 CSVs (16,232,943 flows) are read in chunks; a fixed-seed sample of 281,918
-flows (≤ 15,000 per attack label, 150,000 benign) is scored. Numbers in
-`federated/logs/cross_dataset_2018.json`.
-
-| Hybrid on 2018 | Accuracy | Precision | Recall | F1 | FPR |
-|---|---|---|---|---|---|
-| Weighted back to the full 16.2 M-flow population | 82.0% | 29.0% | **4.2%** | 7.4% | 2.1% |
-| Balanced sample (131,918 attacks) | 57.7% | 83.4% | 12.1% | 21.1% | 2.1% |
-
-Detection by 2018 label: DDoS (LOIC-HTTP/HOIC) 0.0%, Bot 0.1%, FTP-Patator 0.0%, DoS Hulk 2.2%,
-DoS Slowhttptest 0.0%, DoS GoldenEye 18.4%, DoS slowloris 46.2%, SSH-Patator 47.9%, Web brute
-force 24.2%, XSS 49.6%, SQL injection 2.3%, Infiltration 2.0%.
-
-The feature mapping was checked on benign traffic (median packets per flow 2 vs 2, payload 37 vs 40
-bytes, IATs in µs in both), so this is not a unit error: the attacks themselves differ. 2018's DDoS
-tools have a median TCP window of 32,738 and 1,123 pkt/s against 256 and 1.7 for the 2017 DDoS the
-model learned. Together with the live port-scan finding this is one consistent conclusion: the
-supervised model learned the 2017 testbed's tools and machines, not attack behaviour in general, so
-99% on a CIC-IDS2017 hold-out says little about other networks. Retraining with 2018 data as further
-federated nodes (the schema mapping already exists) is the natural next step.
-
----
-
-## Final report
-
-`report/A-IDAPS-FL_Final_Report.pdf` (and `.docx`), 49 pages in the department's final-report format.
-It is generated from `report/content.txt`; every figure is regenerated from the logged results:
-
-```bash
-python report/make_figures.py <screenshots_dir>   # charts + diagrams -> report/figures/
-python report/make_report.py <out_dir>            # docx -> Word-rendered PDF -> page numbers -> final docx + PDF
+live traffic only: behavioural port-scan rule (one source touching >= 20 ports of one host within 10 s)
 ```
 
-`make_report.py` needs Microsoft Word (it renders the PDF through COM); it reads the page of every
-heading and caption back from the PDF and verifies the contents, list of figures and list of tables
-against the final PDF.
+The two models complement each other. XGBoost recognises attack patterns it has seen before. The Autoencoder learns what normal traffic looks like and flags anything it cannot reconstruct, which gives a chance to catch new (zero-day) attacks. The rule is implemented in `core/decision.py`.
+
+The dashboard shows three alert levels:
+
+| Level | Raised by | Effect |
+|---|---|---|
+| Attack | XGBoost classifier or the port-scan rule | Named, counted, may lead to a block |
+| Unusual | Autoencoder only | Shown for information, never blocked |
+| Normal | neither | - |
 
 ---
 
-## Dashboard
+## 3. Repository structure
 
-`streamlit run app.py`. Plain-language view for non-specialists: Start/Stop, four numbers (connections
-checked, attacks found, attackers blocked, model accuracy) and four tabs:
-
-* **Live Monitor**: green "All clear", yellow "unusual traffic" or red "Attack detected" banner, recent
-  connections (✅ / ⚠️ / 🚨) and alerts with a "Why?" in plain words (TreeSHAP and autoencoder error share).
-* **Try an Attack**: send one real recorded flow of a chosen type through the model and see whether it is caught.
-* **Protection**: automatic blocking on/off, practice mode or real firewall, unblock.
-* **How It Was Trained**: federated training summary, accuracy table, detection per attack type;
-  research details (round curves, traffic, cross-dataset limit) in a collapsed developer section.
-
-Counts are per connection (a connection re-checked several times counts once). `IDS_IFACE` selects the
-capture adapter (e.g. `\Device\NPF_Loopback` for local tests).
+```
+.
+|-- app.py                     Streamlit dashboard (main entry point)
+|-- main.py                    Live IDS without a dashboard (prints one line per verdict)
+|-- requirements.txt           Python dependencies
+|
+|-- core/                      Detection, protection and logging logic
+|   |-- predictor.py           Loads the model once; scores and explains flows
+|   |-- decision.py            Hybrid decision rule, threshold choice, Platt scaling
+|   |-- prevention.py          Automatic blocking (practice mode by default, audit log, undo)
+|   |-- scan_detector.py       Behavioural port-scan detector for live traffic
+|   |-- simulator.py           "Try an Attack" profiles (one real recorded flow per attack type)
+|   |-- state.py               Session statistics and alert levels
+|   `-- persistence.py         SQLite event store (logs/ids_events.sqlite)
+|
+|-- network/                   Live packet capture
+|   |-- sniffer.py             Scapy capture thread
+|   |-- features.py            Packets -> 30 CIC-IDS2017 flow features
+|   |-- baseline.py            Learns a live anomaly threshold for the local network
+|   |-- live_check.py          Live validation (normal traffic, port scan of this machine)
+|   `-- capture_local.py       Records this computer's normal traffic for local adaptation
+|
+|-- federated/                 Federated learning pipeline and experiments
+|   |-- config.py              Nodes, label map, hyper-parameters
+|   |-- prepare_data.py        8 CSV files -> 4 node partitions + held-out test set
+|   |-- gen_certs.py           TLS certificates for server and nodes
+|   |-- run_federated.py       Starts the server and the 4 nodes on this machine
+|   |-- server.py, client.py   Flower server and node
+|   |-- calibrate.py           Server-side threshold calibration
+|   |-- evaluate.py            Phase 1 vs centralized vs federated comparison
+|   |-- export_global_model.py Installs the global model into hybrid_model/
+|   |-- make_prototypes.py     Builds the dashboard's test-traffic profiles
+|   |-- local_adapt.py         Local adaptation node
+|   |-- dp_analysis.py         Differential privacy budget
+|   |-- comm_analysis.py       Communication cost
+|   |-- lstm_experiment.py     Temporal (LSTM) model experiment
+|   |-- cross_dataset.py       Test on CSE-CIC-IDS2018
+|   |-- data/                  Small metadata files (large data files are generated, not stored)
+|   `-- logs/                  JSON results behind every number in this README
+|
+|-- hybrid_model/              Trained model used by the dashboard (ready to use)
+|-- tests/                     Automated tests (pytest)
+`-- assets/                    Figures used in this README
+```
 
 ---
 
-## Dataset
+## 4. Quick start: run the dashboard
 
-CIC-IDS2017 (Canadian Institute for Cybersecurity), all eight `MachineLearningCVE` files:
-2,830,743 flows; BENIGN 2,273,097; DoS 252,661; PortScan 158,930; DDoS 128,027; BruteForce 13,835;
-WebAttack 2,180; Bot 1,966; Infiltration + Heartbleed 47 (kept as ATTACK, family "Other").
-30 features selected in Phase 1 by Random Forest importance. Download: <https://www.unb.ca/cic/datasets/ids-2017.html>
+The trained model is included, so the dashboard runs without downloading the dataset or training anything.
 
-CSE-CIC-IDS2018 (cross-dataset test only, never used for training): the 10 "Processed Traffic Data for ML
-Algorithms" CSVs from the public bucket `s3://cse-cic-ids2018/` (6.9 GB, 16,232,943 flows), placed in a
-`CSE-CIC-IDS2018/` folder next to the repo (or set `CICIDS2018_DIR`).
+### 4.1 Requirements
 
-## References
+- Python 3.11, 3.12 or 3.13 (64-bit)
+- About 2 GB of free disk space for the Python packages
+- Optional, for live traffic monitoring on Windows: [Npcap](https://npcap.com) (on Linux and macOS, libpcap is usually already installed)
 
-1. McMahan et al., *Communication-efficient learning of deep networks from decentralized data*, PMLR 2017
-2. Beutel et al., *Flower: A friendly federated learning framework*, 2020
-3. Buczak & Guven, *A survey of data mining and ML methods for cyber security IDS*, IEEE 2015
-4. Garcia-Teodoro et al., *Anomaly-based network intrusion detection*, Computers & Security 2009
-5. Lundberg & Lee, *A unified approach to interpreting model predictions (SHAP)*, NeurIPS 2017
-6. Sharafaldin et al., *Toward generating a new intrusion detection dataset (CIC-IDS2017)*, ICISSP 2018
+### 4.2 Install
 
-## License
+Windows (PowerShell):
 
-MIT
+```powershell
+git clone https://github.com/vk26kumar/Adaptive-AI-Driven-Intrusion-Detection-Protection-System.git
+cd Adaptive-AI-Driven-Intrusion-Detection-Protection-System
+
+python -m venv $HOME\aidaps-venv
+& $HOME\aidaps-venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+Linux / macOS:
+
+```bash
+git clone https://github.com/vk26kumar/Adaptive-AI-Driven-Intrusion-Detection-Protection-System.git
+cd Adaptive-AI-Driven-Intrusion-Detection-Protection-System
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+On Windows the virtual environment is created in your home folder on purpose: TensorFlow fails to install when the path is longer than 260 characters, which easily happens inside OneDrive or deep project folders. If PowerShell refuses to run `Activate.ps1`, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+
+### 4.3 Run
+
+```bash
+streamlit run app.py
+```
+
+### 4.4 Access
+
+Open **http://localhost:8501** in a web browser. Streamlit usually opens it automatically. To stop the dashboard, press `Ctrl+C` in the terminal.
+
+To use a different port: `streamlit run app.py --server.port 8600`.
+
+---
+
+## 5. Using the dashboard
+
+The top of the page has **Start monitoring**, **Stop** and **Clear** buttons and four numbers: connections checked, attacks found, attackers blocked and the model's accuracy on test data. Below them are four tabs.
+
+| Tab | What you can do |
+|---|---|
+| Live Monitor | Press **Start monitoring** to watch this computer's traffic. A green, yellow or red banner shows the current state. The table lists recent connections; the Alerts panel lists detections with a "Why?" explanation. Needs Npcap on Windows. |
+| Try an Attack | Choose a traffic type (normal, DDoS, DoS, port scan, password guessing, bot, website attack) and press **Send test traffic**. One real recorded connection from the dataset is passed through the model and the verdict and its reasons are shown. Nothing is sent over the network, so this works on any computer. |
+| Protection | Turn automatic blocking on or off, and switch between practice mode (records what it would block) and the real firewall. Blocked addresses can be unblocked here. Real blocking needs the dashboard to run as Administrator (Windows) or root (Linux). Private and local addresses are never blocked. |
+| How It Was Trained | Plain-language summary of federated training, the accuracy table and the detection rate per attack type. A collapsed "Technical details" section shows training curves and communication cost. |
+
+The fastest way to see the system work is the **Try an Attack** tab.
+
+---
+
+## 6. Other ways to run it
+
+### 6.1 Live IDS in the terminal (no dashboard)
+
+```bash
+python main.py
+```
+
+Prints one line per checked connection, for example:
+
+```
+14:02:11 normal 192.168.1.10:443 TCP score=0.012 ml=0.001 dl=0.012 15.2ms
+```
+
+Needs Npcap (Windows) or root privileges (Linux). Stop with `Ctrl+C`. Automatic blocking is off by default; enable it with the environment variables in [Configuration](#9-configuration).
+
+### 6.2 Automated tests
+
+```bash
+python -m pytest tests -q
+```
+
+30 tests cover the decision rule, feature extraction units, the port-scan detector, prevention (allowlist, threshold, undo), differential privacy settings and LIME/SHAP explanations. One test replays 20,000 real dataset flows and is skipped unless the prepared data exists (see section 7).
+
+`tests/manual_firewall_check.py` is a separate manual check of real Windows Firewall blocking. It needs an Administrator prompt and is not run by pytest.
+
+---
+
+## 7. Reproducing the research results
+
+This section is only needed to retrain the model or regenerate the numbers. The dashboard does not need it.
+
+### 7.1 Download the dataset
+
+Download the eight **MachineLearningCVE** CSV files of [CIC-IDS2017](https://www.unb.ca/cic/datasets/ids-2017.html) (about 880 MB) and place them in a folder named `MachineLearningCVE` **next to** the repository folder:
+
+```
+parent-folder/
+|-- MachineLearningCVE/        the 8 CSV files
+`-- Adaptive-AI-Driven-Intrusion-Detection-Protection-System/
+```
+
+Or set the environment variable `CICIDS2017_DIR` to the folder that contains the CSV files.
+
+### 7.2 Run the pipeline
+
+```bash
+python -m federated.prepare_data            # 2,830,743 flows -> 4 node files + test set (about 1 minute)
+python -m federated.gen_certs               # TLS certificates (once)
+python -m federated.run_federated --tls     # federated training: Autoencoder 15 rounds, then XGBoost 40 rounds
+python -m federated.evaluate                # trains the centralized baseline and writes the comparison table
+python -m federated.make_prototypes         # profiles for the "Try an Attack" tab
+python -m federated.export_global_model     # installs the new model into hybrid_model/
+python -m federated.comm_analysis           # communication cost summary
+python -m pytest tests -q                   # all 30 tests, including the 20,000-flow replay
+```
+
+`run_federated` starts one server and four node processes on this computer. They talk only over `127.0.0.1:8085` and only exchange model parameters. Useful options:
+
+| Option | Effect |
+|---|---|
+| `--only ae` / `--only xgb` | Train only one of the two models |
+| `--rounds N` | Change the number of rounds |
+| `--dp --noise 0.3 --clip 1.0` | Add server-side differential privacy to the Autoencoder |
+| `--out-dir DIR` | Save the global model somewhere other than `hybrid_model_fl/` |
+
+### 7.3 Additional experiments
+
+| Command | Experiment | Result file |
+|---|---|---|
+| `python -m federated.dp_analysis` | Differential privacy budget | `federated/logs/dp_analysis.json` |
+| `python -m federated.lstm_experiment` | Temporal LSTM model | `federated/logs/lstm_experiment.json` |
+| `python -m federated.cross_dataset` | Test on CSE-CIC-IDS2018 (needs that dataset in `CSE-CIC-IDS2018/` next to the repo, or `CICIDS2018_DIR`) | `federated/logs/cross_dataset_2018.json` |
+| `python -m network.live_check --scenario benign` | Live capture of normal traffic | `logs/` |
+| `python -m network.live_check --scenario portscan` | Port scan of this machine over loopback | `logs/` |
+| `python -m network.baseline --minutes 5` | Learn the live anomaly threshold for this network | `logs/live_baseline.json` |
+| See below | Local adaptation node | `federated/logs/local_adaptation.json` |
+
+Local adaptation (record this computer's normal traffic twice, train on the first capture, test on the second):
+
+```bash
+python -m network.capture_local --minutes 10 --out federated/data/local_train.npz
+python -m network.capture_local --minutes 5  --out federated/data/local_test.npz
+python -m federated.local_adapt --train federated/data/local_train.npz --test federated/data/local_test.npz
+```
+
+---
+
+## 8. Results
+
+All numbers come from the JSON files in `federated/logs/`. The test set is the report half of the server's held-out data: 283,074 flows, of which 55,741 are attacks. Nothing tuned on the calibration half is measured on the report half.
+
+### 8.1 Overall
+
+| Model | Accuracy | Precision | Recall | F1 | False positive rate | Raw rows sent to server |
+|---|---|---|---|---|---|---|
+| Phase 1 hybrid (trained on DDoS day only) | 88.92% | 86.62% | 51.75% | 64.79% | 1.96% | 225,745 |
+| Centralized hybrid (all data in one place) | 99.31% | 96.61% | 100.00% | 98.27% | 0.86% | 2,264,594 |
+| **Federated hybrid (this work)** | **99.28%** | 96.53% | **99.94%** | 98.20% | 0.88% | **0** |
+| Federated + local adaptation node (deployed) | 99.26% | 96.44% | 99.92% | 98.15% | 0.90% | 0 |
+
+Federated training matches centralized training within 0.03 percentage points of accuracy while no raw data leaves any node.
+
+### 8.2 Detection rate per attack type
+
+![Detection rate per attack type](assets/detection_by_attack_type.png)
+
+| Attack type | Phase 1 | Centralized | Federated |
+|---|---|---|---|
+| DDoS | 100.0% | 100.0% | 99.9% |
+| DoS | 60.5% | 100.0% | 99.9% |
+| PortScan | 5.3% | 100.0% | 100.0% |
+| BruteForce | 0.1% | 100.0% | 100.0% |
+| Bot | 5.9% | 99.5% | 97.0% |
+| WebAttack | 3.7% | 100.0% | 98.6% |
+
+### 8.3 Communication cost
+
+| Model | Rounds | Total traffic (4 nodes, TLS) |
+|---|---|---|
+| Autoencoder (FedAvg) | 15 | 14 MB (117 KB per node per round) |
+| XGBoost (tree bagging) | 40 | 256 MB (the shared model grows to 3.1 MB and is sent to every node each round) |
+| Centralized alternative | - | 274 MB of raw traffic uploaded |
+
+Sending only the new trees each round instead of the whole model would cut the XGBoost traffic by about 20 times.
+
+### 8.4 Local adaptation
+
+The deployment computer joined as a fifth node: 351 snapshots of its own normal traffic plus 134,423 public training flows, 30 extra trees, then server recalibration. On a separate later capture of 4,403 snapshots, normal traffic wrongly called an attack by the classifier fell from **0.61% to 0.00%**, while test accuracy changed only from 99.28% to 99.26%.
+
+### 8.5 Differential privacy (measured; not useful with 4 nodes)
+
+| Setting | Epsilon (delta = 1e-5) | Autoencoder error on normal traffic | Usable |
+|---|---|---|---|
+| No DP | infinite | 2.8e-05 | reference |
+| noise 0.3, clip 1.0, 15 rounds | 145 | 1.5e-01 | no, the model does not train |
+| noise 0.05, clip 20, 15 rounds | 3,372 | 1.9e-01 | no |
+| noise 0.01, clip 1.0, 40 rounds | 203,151 | 3.3e-05 | accurate, but no real privacy |
+
+With only four clients, noise strong enough for a meaningful privacy budget destroys the model. Client-level DP needs hundreds of clients. Privacy in this system therefore rests on the architecture (raw traffic never leaves a node) and on TLS.
+
+### 8.6 Temporal model (negative result)
+
+An LSTM over windows of 10 consecutive flows reached 88.5% accuracy and 63.2% recall, against 96.5% and 99.9% for the flow-level hybrid on the same chronological split. It is kept as a documented experiment and not used in the deployed system.
+
+### 8.7 Live validation (Windows 11, Npcap 1.90)
+
+The live capture path was tested on real traffic. Seven defects found in the first live runs were fixed and covered by unit tests (packet timestamps, per-flow inference throttling, active timeout, flow direction, early classification, alert source, multicast scope).
+
+| Live run on normal traffic | Packets classified | Flagged |
+|---|---|---|
+| Before the fixes | 1,875 | 74.7% |
+| After the fixes | 1,301 | 11.8% |
+| After the fixes, with a learned local baseline | 1,284 | **0.9%** |
+
+A port scan of the machine was not detected by the per-flow model because CIC-IDS2017 port scans carry tool-specific TCP values that a Windows scan does not have. The behavioural port-scan rule (`core/scan_detector.py`) detects it and names the scanning source. Real firewall blocking and undo were verified as Administrator (`federated/logs/firewall_check.json`).
+
+### 8.8 Cross-dataset test (negative result)
+
+The deployed model, unchanged, was tested on CSE-CIC-IDS2018 (16.2 million flows, recorded a year later on a different network). It detected only **4.2%** of attacks (population-weighted; false positive rate 2.1%). Together with the live port-scan finding, this shows that the supervised model learned the tools and machines of the 2017 testbed rather than attack behaviour in general. Adding 2018 data as further federated nodes is the natural next step; the column mapping already exists in `federated/prepare_data.py`.
+
+---
+
+## 9. Configuration
+
+All settings are optional environment variables.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IDS_IFACE` | system default | Network adapter to capture from (for example `\Device\NPF_Loopback`) |
+| `IDS_LIVE_THRESHOLD` | `0.5` | Score above which a live flow is an attack |
+| `IDS_INCLUDE_MULTICAST` | `0` | `1` also judges multicast and broadcast traffic |
+| `IDS_AUTOBLOCK` | `0` | `1` enables automatic blocking in `main.py` |
+| `IDS_APPLY_FIREWALL` | `0` | `1` makes `main.py` write real firewall rules (otherwise practice mode) |
+| `IDS_BLOCK_THRESHOLD` | `0.75` | Minimum score of an alert that counts towards a block |
+| `IDS_BLOCK_MIN_HITS` | `3` | Strong alerts needed before blocking |
+| `IDS_BLOCK_WINDOW_S` | `60` | Time window for those alerts, in seconds |
+| `IDS_SCAN_MIN_PORTS` | `20` | Distinct ports that count as a port scan |
+| `IDS_SCAN_WINDOW_S` | `10` | Time window of the port-scan rule, in seconds |
+| `IDS_MODEL_DIR` | `hybrid_model/` | Folder of the model to load |
+| `IDS_DB_PATH` | `logs/ids_events.sqlite` | Event database |
+| `CICIDS2017_DIR` | `../MachineLearningCVE` | CIC-IDS2017 CSV folder (training only) |
+| `CICIDS2018_DIR` | `../CSE-CIC-IDS2018` | CSE-CIC-IDS2018 CSV folder (cross-dataset test only) |
+
+Example (PowerShell): `$env:IDS_AUTOBLOCK = "1"; python main.py`. Example (bash): `IDS_AUTOBLOCK=1 python main.py`.
+
+---
+
+## 10. Limitations
+
+- The supervised model generalises poorly to other networks (4.2% recall on CSE-CIC-IDS2018).
+- Attacks other than port scans were not tested live, because no isolated lab network was available.
+- Federated training was run with the four nodes as separate processes on one computer over TLS, not on physically separate machines.
+- Differential privacy is implemented and measured but does not give useful privacy with only four nodes.
+
+---
+
+## 11. Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| `pip install` fails on TensorFlow with a long path error (Windows) | Create the virtual environment in a short path such as `C:\Users\<you>\aidaps-venv`, as in section 4.2, or enable Windows long paths. |
+| "Live capture is not available" in the dashboard | Install [Npcap](https://npcap.com). Leave "Restrict Npcap driver's access to Administrators only" unchecked so no admin rights are needed. The Try an Attack tab works without it. |
+| Live Monitor shows no connections | Generate some traffic (open a web page). If the computer has several adapters, set `IDS_IFACE`. |
+| Real blocking reports "requires elevation" | Start the terminal as Administrator (Windows) or use `sudo` (Linux) before running the dashboard. |
+| Port 8501 is already in use | `streamlit run app.py --server.port 8600` |
+| `federated.prepare_data` finds no CSV files | Check the folder layout in section 7.1 or set `CICIDS2017_DIR`. |
+
+---
+
+## 12. Dataset, references and license
+
+### Dataset
+
+**CIC-IDS2017**, Canadian Institute for Cybersecurity, University of New Brunswick: all eight MachineLearningCVE files, 2,830,743 flows (normal 2,273,097; DoS 252,661; PortScan 158,930; DDoS 128,027; BruteForce 13,835; WebAttack 2,180; Bot 1,966; Infiltration and Heartbleed 47). 30 features were selected by Random Forest importance. Source: <https://www.unb.ca/cic/datasets/ids-2017.html>
+
+**CSE-CIC-IDS2018** was used only for the cross-dataset test, never for training: the 10 "Processed Traffic Data for ML Algorithms" CSV files (16,232,943 flows) from the public bucket `s3://cse-cic-ids2018/`.
+
+The datasets are not included in this repository.
+
+### References
+
+1. H. B. McMahan, E. Moore, D. Ramage, S. Hampson, B. A. y Arcas. Communication-efficient learning of deep networks from decentralized data. AISTATS (PMLR), 2017.
+2. D. J. Beutel et al. Flower: A friendly federated learning framework. arXiv:2007.14390, 2020.
+3. A. L. Buczak, E. Guven. A survey of data mining and machine learning methods for cyber security intrusion detection. IEEE Communications Surveys and Tutorials, 2016.
+4. P. Garcia-Teodoro, J. Diaz-Verdejo, G. Macia-Fernandez, E. Vazquez. Anomaly-based network intrusion detection: Techniques, systems and challenges. Computers and Security, 2009.
+5. S. M. Lundberg, S.-I. Lee. A unified approach to interpreting model predictions. NeurIPS, 2017.
+6. I. Sharafaldin, A. H. Lashkari, A. A. Ghorbani. Toward generating a new intrusion detection dataset and intrusion traffic characterization. ICISSP, 2018.
+
+### License
+
+Released under the MIT License. See [LICENSE](LICENSE).

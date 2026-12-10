@@ -1,32 +1,33 @@
+# Python
 __pycache__/
 *.pyc
 *.pyo
-.env
-*.pkl
-*.keras
-*.h5
-hybrid_model/autoencoder.keras
-hybrid_model/xgb_model.pkl
-hybrid_model/scaler.pkl
-hybrid_model/selected_columns.pkl
-models/rf_model.pkl
-models/xgb_model.pkl
-models/scaler.pkl
-models/label_encoder.pkl
 *.egg-info/
+.pytest_cache/
+.venv/
+venv/
 dist/
 build/
+.env
+
+# OS / editor
 .DS_Store
 Thumbs.db
-# Phase 2 federated artifacts (regenerate with federated/prepare_data + run_federated)
+~$*
+
+# Generated data (recreate with: python -m federated.prepare_data)
 federated/data/*.npz
+federated/data/*.pkl
 federated/logs/*.log
 federated/certs/
-hybrid_model_fl/
-hybrid_model_phase1_backup/
 
-# runtime state
-/logs/
+# Model variants produced by experiments (the deployed model lives in hybrid_model/)
+hybrid_model_fl/
 hybrid_model_fl_dp/
+hybrid_model_central/
 hybrid_model_local/
 hybrid_model_pre_local/
+hybrid_model_phase1_backup/
+
+# Runtime state written by the dashboard and the live IDS
+/logs/

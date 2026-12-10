@@ -172,11 +172,11 @@ st.title("A-IDAPS-FL Network Guard")
 st.caption("Watches your network traffic, spots attacks with AI, explains why, and can block the attacker.")
 
 b1, b2, b3, status = st.columns([1, 1, 1, 3])
-if b1.button("▶ Start monitoring", type="primary", width="stretch", disabled=S["running"]):
+if b1.button("Start monitoring", type="primary", width="stretch", disabled=S["running"]):
     S["running"] = True
     _start_sniffer()
     st.rerun()
-if b2.button("■ Stop", width="stretch", disabled=not S["running"]):
+if b2.button("Stop", width="stretch", disabled=not S["running"]):
     S["running"] = False
     stop_event.set()
     st.rerun()
@@ -209,7 +209,7 @@ with tab_live:
     recent_attack = next((a for a in S["alerts"] if a.get("kind") == "attack" and now - a["ts"] < 30), None)
     recent_unusual = next((a for a in S["alerts"] if a.get("kind") == "unusual" and now - a["ts"] < 30), None)
     if not S["running"] and not S["rows"]:
-        st.markdown('<div class="banner idle">Monitoring is off.<div class="sub">Press <b>▶ Start monitoring</b> '
+        st.markdown('<div class="banner idle">Monitoring is off.<div class="sub">Press <b>Start monitoring</b> '
                     'to watch this computer\'s live traffic, or use the <b>Try an Attack</b> tab.</div></div>',
                     unsafe_allow_html=True)
     elif recent_attack:
